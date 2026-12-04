@@ -28,14 +28,16 @@ ENV PATH="/opt/venv/bin:$PATH" \
     PYTHONPATH=/app/src
 
 # Security patches for CVEs Trivy flags in the base image:
-#  - OS: upgrade zlib1g to the Debian security build.
+#  - OS: upgrade every installed package to its latest Debian security build, so
+#    new CVEs (openssl/libssl, zstd, zlib, …) are picked up on each rebuild
+#    instead of having to name each package as it gets flagged.
 #  - Python: strip the base image's build tooling (pip / setuptools / wheel and
 #    setuptools' *vendored* wheel + jaraco.context, which carry the CVEs). It is
 #    unused at runtime — the app runs from the isolated /opt/venv
 #    (include-system-site-packages=false), so removing it is safe and shrinks the
 #    image. A plain `pip upgrade` cannot fix the copies vendored inside setuptools.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends --only-upgrade zlib1g \
+    && apt-get upgrade -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* \
     && rm -rf \
         /usr/local/lib/python3.11/site-packages/setuptools* \

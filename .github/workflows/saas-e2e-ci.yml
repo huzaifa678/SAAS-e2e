@@ -43,19 +43,46 @@ jobs:
         uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
-          aws-region: "us-east-1"
+          aws-region: us-east-1
 
       - name: Get ECR URL
         id: ecr
         run: |
-          ECR_URL=$(aws ecr describe-repositories --repository-names saas-e2e \
-            --query 'repositories[0].repositoryUri' --output text)
-          echo "url=$ECR_URL" >> $GITHUB_OUTPUT
+          ECR_URL=$(aws ecr describe-repositories \
+            --repository-names saas-e2e \
+            --query 'repositories[0].repositoryUri' \
+            --output text)
+
+          echo "url=$ECR_URL" >> "$GITHUB_OUTPUT"
+
+      - name: Check whether image already exists
+        id: image-check
+        env:
+          IMAGE_TAG: sha-${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          if aws ecr describe-images \
+            --repository-name saas-e2e \
+            --image-ids imageTag="$IMAGE_TAG" \
+            >/dev/null 2>&1; then
+
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Image already exists: $IMAGE_TAG"
+            echo "Skipping build, scan and push."
+
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "Image does not exist: $IMAGE_TAG"
+            echo "Proceeding with build, scan and push."
+          fi
 
       - name: Login to ECR
+        if: steps.image-check.outputs.exists != 'true'
         uses: aws-actions/amazon-ecr-login@v2
 
       - name: Build image (load locally for scanning)
+        if: steps.image-check.outputs.exists != 'true'
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -64,6 +91,7 @@ jobs:
           tags: ${{ steps.ecr.outputs.url }}:sha-${{ github.sha }}
 
       - name: Trivy image scan (scan-before-push gate)
+        if: steps.image-check.outputs.exists != 'true'
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: image
@@ -79,10 +107,11 @@ jobs:
           TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Push scanned image
-        run: docker push "${{ steps.ecr.outputs.url }}:sha-${{ github.sha }}"
+        if: steps.image-check.outputs.exists != 'true'
+        run: |
+          docker push "${{ steps.ecr.outputs.url }}:sha-${{ github.sha }}"
 
-      # Promote via the SAAS GitOps Bot (GitHub App) so the commit is authored by
-      # the bot and scoped to the CD repo — same app the services use.
+      # Always continue to GitOps promotion when the image already exists.
       - name: Generate GitOps Bot token
         id: app-token
         uses: actions/create-github-app-token@v2
